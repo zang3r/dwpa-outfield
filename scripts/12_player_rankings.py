@@ -4,10 +4,11 @@ dWPA per play comes from 11 (data/dwpa.csv, wins vs an average fielder, re-cente
 season); a player's dWPA is the sum over his plays. OAA (Statcast outs above average, from
 01) is included for comparison: OAA counts every out as 1, dWPA weights it by game situation.
 
-Team(s) come from the games themselves, not the Savant leaderboard (which shows "---" for
-traded players): the fielding team is the home team in the top of an inning and the away
-team in the bottom. One MLB schedule request per season gives each game's teams (cached
-in data/raw/schedule). Teams are listed in the order the player first played for them.
+Team(s) come from the games themselves (common.fielding_team), not the Savant leaderboard
+(which shows "---" for traded players): the fielding team is the home team in the top of an
+inning and the away team in the bottom. One MLB schedule request per season gives each
+game's teams (cached in data/raw/schedule). Teams are listed in the order the player first
+played for them.
 
 Uncertainty: a player's dWPA is a sum over n plays, so its standard error is the
 bootstrap SE of a sum, se = sqrt(n * var(play dWPA)) -- what resampling his plays with
@@ -17,30 +18,14 @@ player's total is redrawn from Normal(dwpa, se) SIMS times and re-ranked (within
 season for the season table). Overlapping rank intervals = the order between those
 players isn't settled by the data.
 """
-import json
-
 import numpy as np
 import pandas as pd
 
-from common import DATA, RAW, SEASONS, get
+from common import DATA, fielding_team, games
 
-URL = "https://statsapi.mlb.com/api/v1/schedule"
-CACHE = RAW / "schedule"
 TOP_N = 10
 Z = 1.96      # 95% intervals
 SIMS = 2000   # draws for the rank intervals
-
-
-def schedule(season):
-    """game_pk, date, home and away team name for every game in a season (cached)."""
-    path = CACHE / f"{season}.json"
-    if not path.exists():
-        params = {"sportId": 1, "season": season, "gameType": "R,F,D,L,W", "hydrate": "team"}
-        path.write_text(get(URL, params).text)
-    return [{"game_pk": g["gamePk"], "date": g["officialDate"],
-             "home": g["teams"]["home"]["team"]["teamName"],
-             "away": g["teams"]["away"]["team"]["teamName"]}
-            for day in json.loads(path.read_text())["dates"] for g in day["games"]]
 
 
 def teams_in_order(df):
@@ -77,15 +62,14 @@ def ranked(df, by, seed=0):
 
 
 if __name__ == "__main__":
-    CACHE.mkdir(parents=True, exist_ok=True)
-    games = pd.DataFrame([g for s in SEASONS for g in schedule(s)]).drop_duplicates("game_pk")
+    game_df = games()
 
     plays = pd.read_parquet(DATA / "plays.parquet")[["play_id", "player_id", "name", "season",
                                                      "game_pk", "Top/Bot"]]
     df = plays.merge(pd.read_csv(DATA / "dwpa.csv")[["play_id", "dwpa"]], on="play_id")
-    df = df.merge(games, on="game_pk", how="left")
-    missing = df.home.isna().sum()
-    df["team"] = df.home.where(df["Top/Bot"] == "Top", df.away)  # home team fields in the top half
+    df["team"] = fielding_team(df, game_df)
+    df = df.merge(game_df[["game_pk", "date"]], on="game_pk", how="left")
+    missing = df.team.isna().sum()
 
     oaa = pd.read_parquet(DATA / "players.parquet")[["player_id", "season", "oaa"]]
 
